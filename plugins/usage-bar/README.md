@@ -4,11 +4,11 @@ A band above the Claude Code prompt that shows how much of your plan's usage lim
 
 ## What you see
 
-Three meters side by side (stacked one above the other when the window is narrower than 66 columns):
+Three meters side by side (stacked one above the other when the window is narrower than 66 columns; two meters stack under 44):
 
 | Meter | What it measures |
 |---|---|
-| **Session** | The rolling 5-hour window |
+| **Session** | The rolling 5-hour window. Shown only on plans that have one (Pro, Max); Ultra has no 5-hour limit, so the card is left out there and the other two share the band (since 0.3.0) |
 | **Weekly** | The 7-day window across all models |
 | **Fable 5.1** | The per-model weekly window, when your plan has one; "no reading yet" otherwise |
 

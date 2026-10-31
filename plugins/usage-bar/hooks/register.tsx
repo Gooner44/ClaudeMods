@@ -28,11 +28,17 @@ const REFRESH_MS = 5 * 60_000
 const MIN_GAP_MS = 60_000
 
 // Session = five_hour, Weekly = seven_day; Fable 5.1 = any per-model window naming fable.
-const slots = (all: UsageWindow[]): Slot[] => [
-  { label: 'Session', w: all.find(w => w.kind === 'five_hour') },
-  { label: 'Weekly', w: all.find(w => w.kind === 'seven_day') },
-  { label: 'Fable 5.1', w: all.find(w => /fable/i.test(w.kind)) },
-]
+// Ultra has no 5-hour limit: neither the account reply nor the response headers carry a
+// five_hour window there, so the Session card shows only on plans that report one (Max, Pro).
+// Nothing else names the plan (Tarl, 2026-10-30).
+const slots = (all: UsageWindow[]): Slot[] => {
+  const five = all.find(w => w.kind === 'five_hour')
+  return [
+    ...(five ? [{ label: 'Session', w: five }] : []),
+    { label: 'Weekly', w: all.find(w => w.kind === 'seven_day') },
+    { label: 'Fable 5.1', w: all.find(w => /fable/i.test(w.kind)) },
+  ]
+}
 
 const pct = (n: number) => `${Math.round(n)}%`
 
@@ -180,12 +186,14 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const { Box, Text } = $.ui.resolve(e)
 
-    // Three equal columns, two rows each: label, value and reset on top, the meter beneath.
+    // Equal columns (three, or two without a Session card), two rows each: label, value and
+    // reset on top, the meter beneath.
     const cols = e.props.bodyColumns
     const gap = 3
-    const isStacked = cols < 66
+    const n = items.length
+    const isStacked = cols < 22 * n
     const isBlocks = e.surface !== 'terminal'
-    const cardW = isStacked ? cols : Math.floor((cols - gap * 2) / 3)
+    const cardW = isStacked ? cols : Math.floor((cols - gap * (n - 1)) / n)
     const inner = Math.max(8, cardW)
 
     const card = (s: Slot) => {
