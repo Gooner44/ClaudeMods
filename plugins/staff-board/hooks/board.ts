@@ -174,7 +174,7 @@ export function summary(others: BoardCard[]): string | undefined {
 export function asText(me: BoardCard | null, others: BoardCard[], now: number): string {
   const lines: string[] = []
   const card = (c: BoardCard, isMe: boolean) => {
-    const head = `${c.status === 'working' ? '●' : '○'} **${c.name}**${isMe ? ' (this session)' : ''}${c.isJob ? ' (job)' : ''}: ${c.status}${c.status === 'working' && c.since ? ` ${ago(c.since, now)}` : ''}`
+    const head = `${c.status === 'working' ? '●' : '○'} **${c.name}**${isMe ? ' (this session)' : ''}${c.isJob || c.scheduledTask ? ' (job)' : ''}: ${c.status}${c.status === 'working' && c.since ? ` ${ago(c.since, now)}` : ''}`
     lines.push(head)
     if (c.task) lines.push(`  - on: ${c.task}`)
     if (c.status === 'working' && c.activity) lines.push(`  - now: ${c.activity}`)
@@ -188,14 +188,15 @@ export function asText(me: BoardCard | null, others: BoardCard[], now: number): 
 
 // The sessions the band shows: the standing staff (Claude, Aesop), any desktop session the person
 // named, this one, and every session spawned from one of those, however deep. Unnamed one-off
-// sessions and background jobs stay off the band (/staff still lists them).
+// sessions and background jobs stay off the band (/staff still lists them). A scheduled task's run is
+// never a tile, even with the title its task gave it (see scheduledRuns).
 export function roster(others: BoardCard[], me: BoardCard | null): BoardCard[] {
-  const kept = others.filter(c => (c.staff && !c.isJob) || c.isNamed)
+  const kept = others.filter(c => !c.scheduledTask && ((c.staff && !c.isJob) || c.isNamed))
   const anchors = new Set([me, ...kept].map(c => c?.desktopId).filter(Boolean))
   for (let grew = true; grew; ) {
     grew = false
     for (const c of others) {
-      if (kept.includes(c) || !c.spawnedFrom || !anchors.has(c.spawnedFrom)) continue
+      if (kept.includes(c) || c.scheduledTask || !c.spawnedFrom || !anchors.has(c.spawnedFrom)) continue
       kept.push(c)
       if (c.desktopId) anchors.add(c.desktopId)
       grew = true
@@ -203,6 +204,19 @@ export function roster(others: BoardCard[], me: BoardCard | null): BoardCard[] {
   }
   const rank = (c: BoardCard) => (c.staff ? 0 : c.isNamed ? 1 : 2)
   return kept.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+}
+
+// Runs of the desktop app's scheduled tasks (the half-hourly Remote Control check) are drawn the way
+// agents are, a small figure with one word, while they work; when the run finishes it leaves, as a
+// finished agent does (Tarl, 2026-11-03). Oldest first, so the figures keep their order.
+export const scheduledRuns = (others: BoardCard[]): BoardCard[] =>
+  others.filter(c => c.scheduledTask && c.status === 'working').sort((a, b) => a.startedAt - b.startedAt)
+
+// A scheduled run's one word, from its title: the last word before any "(…)", so "Remote Control check
+// (Claude + Aesop)" is "check".
+export function runWord(title: string | undefined): string {
+  const words = (title ?? '').replace(/\([^)]*\)/g, ' ').match(/[A-Za-z][\w'-]*/g)
+  return words ? words[words.length - 1]!.toLowerCase().slice(0, 10) : 'job'
 }
 
 // The staff name recorded for a session in ~/.claude/session-owners.json ({ sessions: { <id>: { name } } },
@@ -218,7 +232,7 @@ export function ownerOf(json: string, session: string): string {
 
 // What the desktop app keeps about one of its sessions (claude-code-sessions/…/local_*.json),
 // as far as the board needs it; null when the file is someone else's or unreadable.
-export type DesktopMeta = { desktopId: string; title?: string; isNamed: boolean; spawnedFrom?: string; effort?: string; focusedAt?: number }
+export type DesktopMeta = { desktopId: string; title?: string; isNamed: boolean; spawnedFrom?: string; effort?: string; focusedAt?: number; scheduledTask?: string }
 export function desktopMeta(text: string, session: string): DesktopMeta | null {
   try {
     const j = JSON.parse(text) as {
@@ -229,6 +243,7 @@ export function desktopMeta(text: string, session: string): DesktopMeta | null {
       effort?: string
       spawnedFrom?: { sessionId?: string }
       lastFocusedAt?: number
+      scheduledTaskId?: string
     }
     if (j.cliSessionId !== session || !j.sessionId) return null
     return {
@@ -240,6 +255,8 @@ export function desktopMeta(text: string, session: string): DesktopMeta | null {
       effort: j.effort,
       // The app stamps this when the person switches to the session, not while they stay on it.
       focusedAt: typeof j.lastFocusedAt === 'number' ? j.lastFocusedAt : undefined,
+      // Set on a session one of the app's scheduled tasks started ("remote-control-buddy-check").
+      scheduledTask: j.scheduledTaskId || undefined,
     }
   } catch {
     return null

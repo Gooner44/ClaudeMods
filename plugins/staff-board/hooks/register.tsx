@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { BoardAgent, BoardCard } from '../types'
 import type { Bubble } from './board'
-import { DEMO_MS, ago, asText, beneath, bubbleOf, demoAgents, describe, desktopMeta, idleLine, isPrompt, liveCards, ownerOf, replyOf, roster, signature, summary, taskOf, verbOf } from './board'
+import { DEMO_MS, ago, asText, beneath, bubbleOf, demoAgents, describe, desktopMeta, idleLine, isPrompt, liveCards, ownerOf, replyOf, roster, runWord, scheduledRuns, signature, summary, taskOf, verbOf } from './board'
 import { SMALL_H, SMALL_W, SPRITE_COLUMNS, SPRITE_ROWS, SVG_H, SVG_W, cells, dimmed, frameFor, hex, modelColor, modelName, svgClawd } from './sprite'
 
 // Every session on this PC writes its card to ~/.claude/staff-board/<session id>.json and reads
@@ -15,7 +15,8 @@ import { SMALL_H, SMALL_W, SPRITE_COLUMNS, SPRITE_ROWS, SVG_H, SVG_W, cells, dim
 // The band shows the staff, named sessions and what they spawned, one compact tile each: a
 // little Clawd in its model's colour, glowing with its effort, its name beside it and its work
 // beneath. The agents a session runs are smaller figures after it, pacing while they work, with
-// one word for what they do (Tarl, 2026-10-10: see that they are busy, not what with).
+// one word for what they do (Tarl, 2026-10-10: see that they are busy, not what with). A run of one
+// of the desktop app's scheduled tasks is drawn the same way at the end, while it works (Tarl, 2026-11-03).
 const me = atom({ plugin: 'staff-board', key: 'me' } as const, null as BoardCard | null)
 const others = atom({ plugin: 'staff-board', key: 'others' } as const, [] as BoardCard[])
 
@@ -177,6 +178,7 @@ async function readMeta($: EngineInterface) {
     name: staffName || meta.title || card.name,
     effort: card.effort ?? meta.effort,
     focusedAt: meta.focusedAt,
+    scheduledTask: meta.scheduledTask,
   }
   if (Object.entries(patch).some(([k, v]) => card![k as keyof BoardCard] !== v)) change(patch)
 }
@@ -393,6 +395,32 @@ export const register: Register = on => {
       // An agent: the small figure over one word.
       isSmall?: boolean
     }
+    const agentTile = (a: BoardAgent, c: BoardCard): Tile => ({
+      key: `a-${a.id}`,
+      name: a.label,
+      model: a.model ?? c.model,
+      effort: a.effort,
+      isWorking: WORKING.has(a.status),
+      state: '',
+      work: verbOf(a.tool, a.status),
+      about: `${a.label}: ${a.job}${a.activity ? ` · ${a.activity}` : ''} (agent of ${c.name})`,
+      isSmall: true,
+    })
+    // A scheduled task's run, while it works: a small figure with one word, as an agent is (Tarl, 2026-11-03).
+    const runTiles = scheduledRuns(everyone).flatMap(c => [
+      {
+        key: `r-${c.session}`,
+        name: c.name,
+        model: c.model,
+        effort: c.effort,
+        isWorking: true,
+        state: '',
+        work: runWord(c.name),
+        about: `${c.name} (scheduled task)${c.activity ? ` · ${c.activity}` : ''}`,
+        isSmall: true,
+      },
+      ...c.agents.map(a => agentTile(a, c)),
+    ])
     const tiles: Tile[] = shown.flatMap(c => {
       const isWorking = c.status === 'working'
       // Never on this session's own tile.
@@ -416,21 +444,9 @@ export const register: Register = on => {
         about: isWorking ? c.task ?? '' : idleLine(c),
         bubble,
       }
-      return [
-        head,
-        ...c.agents.map(a => ({
-          key: `a-${a.id}`,
-          name: a.label,
-          model: a.model ?? c.model,
-          effort: a.effort,
-          isWorking: WORKING.has(a.status),
-          state: '',
-          work: verbOf(a.tool, a.status),
-          about: `${a.label}: ${a.job}${a.activity ? ` · ${a.activity}` : ''} (agent of ${c.name})`,
-          isSmall: true,
-        })),
-      ]
+      return [head, ...c.agents.map(a => agentTile(a, c))]
     })
+    tiles.push(...runTiles)
     if (tiles.length === 0) return result
 
     // The sessions share the width the agents' small tiles leave.

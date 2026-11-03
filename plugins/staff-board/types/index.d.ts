@@ -26,6 +26,8 @@ export type BoardCard = {
   desktopId?: string
   spawnedFrom?: string
   isNamed?: boolean
+  // Started by one of the desktop app's scheduled tasks: that task's id (0.8, Tarl 2026-11-03: a small figure, not a tile).
+  scheduledTask?: string
   model: string
   effort?: string
   cwd: string

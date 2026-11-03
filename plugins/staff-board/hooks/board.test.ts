@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { BoardCard } from '../types'
-import { FADE_MS, asText, sawReply, beneath, bubbleOf, demoAgents, describe, desktopMeta, idleLine, isPrompt, isYourTurn, liveCards, ownerOf, replyOf, roster, summary, taskOf, verbOf } from './board'
+import { FADE_MS, asText, sawReply, beneath, bubbleOf, demoAgents, describe, desktopMeta, idleLine, isPrompt, isYourTurn, liveCards, ownerOf, replyOf, roster, runWord, scheduledRuns, summary, taskOf, verbOf } from './board'
 
 const NOW = 1_800_000_000_000
 const card = (over: Partial<BoardCard>): BoardCard => ({
@@ -114,6 +114,22 @@ test('the band keeps staff, named sessions and what they spawned, and drops the 
     card({ session: 'x', name: 'Spawned by random', spawnedFrom: 'local_r' }),
   ]
   expect(roster(list, me).map(c => c.name)).toEqual(['Aesop', 'Fix the band', 'Grandchild'])
+})
+
+test('a scheduled task run is a small figure while it works, never a tile (0.8)', () => {
+  const me = card({ session: 'm', name: 'Claude', staff: true, desktopId: 'local_m' })
+  const check = card({ session: 'c', name: 'Remote Control check (Claude + Aesop)', desktopId: 'local_c', isNamed: true, scheduledTask: 'remote-control-buddy-check', status: 'working' })
+  const done = card({ session: 'd', name: 'Nightly sync', desktopId: 'local_d', scheduledTask: 'nightly-sync', status: 'idle' })
+  const child = card({ session: 'k', name: 'Fix the band', desktopId: 'local_k', spawnedFrom: 'local_m' })
+  const list = [check, done, child]
+  expect(roster(list, me).map(c => c.name)).toEqual(['Fix the band'])
+  expect(scheduledRuns(list).map(c => c.session)).toEqual(['c'])
+  expect(runWord(check.name)).toBe('check')
+  expect(runWord('Kalshi daily sync')).toBe('sync')
+  expect(runWord(undefined)).toBe('job')
+  expect(asText(null, [check], NOW)).toContain('(job)')
+  const meta = JSON.stringify({ sessionId: 'local_c', cliSessionId: 'c', title: 'Remote Control check (Claude + Aesop)', scheduledTaskId: 'remote-control-buddy-check' })
+  expect(desktopMeta(meta, 'c')?.scheduledTask).toBe('remote-control-buddy-check')
 })
 
 test('desktop metadata counts a title as named only when the app did not choose it', () => {

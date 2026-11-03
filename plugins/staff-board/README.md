@@ -23,6 +23,10 @@ In the desktop app, hover a character for its model, effort and full task. A ses
 
 Each agent a session runs is a Clawd two thirds the size, in its model's colour, pacing back and forth while it works, with one word beneath for what it's doing: `bash`, `reading`, `writing`, `searching`, `browsing`, `delegating`, `thinking`, the server's name for an MCP tool, or `starting` and `waiting` while it isn't running. That's all the band shows about an agent; hover the figure for its name, its job and the exact call. `/staff` lists the full line for each.
 
+### Scheduled tasks (0.8)
+
+A session one of the desktop app's scheduled tasks started (the app's record of it has a `scheduledTaskId`) never gets a tile of its own, even though the task gives it a title. While it works it shows at the end of the band as a small figure like an agent's, in its model's colour, with one word from its title: the last word before any brackets, so "Remote Control check (Claude + Aesop)" reads `check`. When the run finishes it leaves, as a finished agent does. `/staff` lists it as a job.
+
 The band sits under usage-bar's meters when both are installed. Collapse it with `[-]`, or ctrl+x ctrl+a.
 
 ### Who's on the band
