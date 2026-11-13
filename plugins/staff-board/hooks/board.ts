@@ -273,8 +273,10 @@ export const isYourTurn = (c: BoardCard) => !c.isJob && c.status === 'idle' && !
 // session's later stamp, or until now when none came after. A terminal session has no stamp and keeps its bubble
 // until they write back; a reply read on the phone doesn't count either.
 export function sawReply(c: BoardCard, all: BoardCard[]): boolean {
-  if (!c.desktopId || !c.focusedAt || !c.repliedAt) return false
-  const left = all.filter(o => o.session !== c.session && (o.focusedAt ?? 0) > c.focusedAt!).map(o => o.focusedAt!)
+  // A card from another PC (the relay, 0.9): that PC's app shows its one chat all day, so its focus stamp says nothing about
+  // Tarl having read the reply here; the bubble clears when he writes to it. Its stamps don't count for this PC's cards either.
+  if (!c.desktopId || !c.focusedAt || !c.repliedAt || c.host) return false
+  const left = all.filter(o => o.session !== c.session && !o.host && (o.focusedAt ?? 0) > c.focusedAt!).map(o => o.focusedAt!)
   return c.repliedAt < (left.length ? Math.min(...left) : Infinity)
 }
 
@@ -300,3 +302,29 @@ export function bubbleOf(c: BoardCard, now: number, all: BoardCard[] = []): Bubb
 // fading counts).
 export const signature = (cards: BoardCard[], now = 0) =>
   JSON.stringify(cards.map(c => ({ ...c, updatedAt: 0, faded: now ? bubbleOf(c, now)?.isFaded : undefined })))
+
+// ---- The relay (0.9, 2026-11-13). Tarl: "add Upstairs as a permanent staff member with the same alert icons in Staff board
+// and ClaudeDash". The Upstairs chat runs on another PC, so its card never reaches this PC's folder. With
+// ~/.claude/staff-board-relay.json ({ url, key, push?, pull?, host? }) a PC sends its standing sessions' cards to a small
+// relay on the web site (push), or fetches the other PCs' cards and keeps them beside its own (pull); every board then
+// reads them as it reads any card.
+export type Relay = { url: string; key: string; push?: boolean; pull?: boolean; host?: string }
+
+// The relay settings, or null when the file is missing or wrong (no relay: the board works as before).
+export function parseRelay(json: string): Relay | null {
+  try {
+    const j = JSON.parse(json) as Partial<Relay>
+    return typeof j.url === 'string' && j.url.startsWith('https://') && typeof j.key === 'string' && j.key ? (j as Relay) : null
+  } catch {
+    return null
+  }
+}
+
+// Whether a card goes through the relay: a standing or named session a person talks to, never a job or a scheduled run.
+export const isRelayed = (c: BoardCard) => !c.isJob && !c.scheduledTask && (!!c.staff || !!c.isNamed)
+
+// A relayed card as this PC keeps it: its age on the relay put on this PC's clock, so it goes stale here when it stops.
+export function fromRelay(c: BoardCard & { ageMs?: number }, now: number): BoardCard {
+  const { ageMs, ...rest } = c
+  return { ...rest, updatedAt: now - Math.max(0, ageMs ?? 0) }
+}

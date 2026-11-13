@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { BoardCard } from '../types'
-import { FADE_MS, asText, sawReply, beneath, bubbleOf, demoAgents, describe, desktopMeta, idleLine, isPrompt, isYourTurn, liveCards, ownerOf, replyOf, roster, runWord, scheduledRuns, summary, taskOf, verbOf } from './board'
+import { FADE_MS, asText, fromRelay, isRelayed, parseRelay, sawReply, beneath, bubbleOf, demoAgents, describe, desktopMeta, idleLine, isPrompt, isYourTurn, liveCards, ownerOf, replyOf, roster, runWord, scheduledRuns, summary, taskOf, verbOf } from './board'
 
 const NOW = 1_800_000_000_000
 const card = (over: Partial<BoardCard>): BoardCard => ({
@@ -199,4 +199,29 @@ test('switching to a desktop session clears its reply bubble (0.6.2)', () => {
   expect(bubbleOf({ ...replied, focusedAt: NOW - 9_000 }, NOW, [other])?.kind).toBe('reply')
   // A permission prompt or a question still needs an answer, open or not.
   expect(bubbleOf({ ...replied, status: 'working', waitingOn: 'question', waitingSince: NOW, focusedAt: NOW + 1_000 }, NOW, [])?.kind).toBe('question')
+})
+
+test('relay: settings, which cards go, and their age on this clock (0.9)', () => {
+  expect(parseRelay('{"url":"https://x.test/r.php","key":"k","pull":true}')?.pull).toBe(true)
+  expect(parseRelay('{"url":"http://x.test/r.php","key":"k"}')).toBeNull()
+  expect(parseRelay('{"url":"https://x.test/r.php"}')).toBeNull()
+  expect(parseRelay('')).toBeNull()
+  expect(isRelayed(card({ staff: true }))).toBe(true)
+  expect(isRelayed(card({ isNamed: true }))).toBe(true)
+  expect(isRelayed(card({}))).toBe(false)
+  expect(isRelayed(card({ isNamed: true, scheduledTask: 'remote-control-check-upstairs' }))).toBe(false)
+  expect(isRelayed(card({ staff: true, isJob: true }))).toBe(false)
+  const got = fromRelay({ ...card({ name: 'Upstairs' }), ageMs: 4_000 } as BoardCard & { ageMs: number }, NOW)
+  expect(got.updatedAt).toBe(NOW - 4_000)
+  expect('ageMs' in got).toBe(false)
+})
+
+test('relay: a reply from another PC keeps its bubble until Tarl writes to it (0.9)', () => {
+  const up = card({ session: 'u', desktopId: 'local_u', host: 'PMPC-TRANEY', focusedAt: NOW - 9_000, repliedAt: NOW - 5_000, promptedAt: NOW - 8_000, status: 'idle' })
+  expect(sawReply(up, [up])).toBe(false)
+  expect(bubbleOf(up, NOW, [up])?.kind).toBe('reply')
+  expect(bubbleOf({ ...up, promptedAt: NOW - 1_000 }, NOW, [up])).toBeUndefined()
+  // Its focus stamp doesn't count as Tarl leaving a session here.
+  const here = card({ session: 'h', desktopId: 'local_h', focusedAt: NOW - 9_000, repliedAt: NOW - 5_000, promptedAt: NOW - 8_000, status: 'idle' })
+  expect(sawReply(here, [here, { ...up, focusedAt: NOW - 6_000 }])).toBe(true)
 })

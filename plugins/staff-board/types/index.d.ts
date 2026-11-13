@@ -42,6 +42,8 @@ export type BoardCard = {
   // The first line of its last reply, shown beneath an idle tile while it's newer than the person's last message.
   reply?: string
   focusedAt?: number
+  // The PC the card came from when it came through the relay (0.9, 2026-11-13: the Upstairs chat runs on PMPC-TRANEY).
+  host?: string
   // Stopped on the person: a permission prompt (for which tool) or a question, and since when.
   waitingOn?: 'permission' | 'question'
   waitingTool?: string

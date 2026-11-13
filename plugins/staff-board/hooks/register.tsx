@@ -2,8 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { BoardAgent, BoardCard } from '../types'
-import type { Bubble } from './board'
-import { DEMO_MS, ago, asText, beneath, bubbleOf, demoAgents, describe, desktopMeta, idleLine, isPrompt, liveCards, ownerOf, replyOf, roster, runWord, scheduledRuns, signature, summary, taskOf, verbOf } from './board'
+import type { Bubble, Relay } from './board'
+import { DEMO_MS, ago, asText, beneath, bubbleOf, demoAgents, describe, desktopMeta, fromRelay, idleLine, isPrompt, isRelayed, liveCards, parseRelay, ownerOf, replyOf, roster, runWord, scheduledRuns, signature, summary, taskOf, verbOf } from './board'
 import { SMALL_H, SMALL_W, SPRITE_COLUMNS, SPRITE_ROWS, SVG_H, SVG_W, cells, dimmed, frameFor, hex, modelColor, modelName, svgClawd } from './sprite'
 
 // Every session on this PC writes its card to ~/.claude/staff-board/<session id>.json and reads
@@ -53,6 +53,10 @@ let lastRead = ''
 let metaPath = ''
 let metaScans = 0
 let isUltraTurn = false
+// The relay (0.9, 2026-11-13): ~/.claude/staff-board-relay.json, or null for none (see board.ts).
+let relay: Relay | null = null
+// One pull serves every session on the PC: the first to find the stamp this old fetches.
+const PULL_MS = 4_000
 const agentActivity: Record<string, string> = {}
 const agentTool: Record<string, string> = {}
 // /staff-demo: pretend agents on this card until then (0 = none).
@@ -91,11 +95,43 @@ async function flush($: EngineInterface, force = false) {
   lastWrite = now
   await update($, me, () => card)
   await $.fs.write(file, JSON.stringify(card)).catch(() => undefined)
+  await pushCard($)
+}
+
+// The relay, push side: this session's card to the web relay, on every write (at most every 3 s, a heartbeat every 20 s),
+// when it is a standing or named session. The Upstairs chat on PMPC-TRANEY does this (Tarl, 2026-11-13).
+async function pushCard($: EngineInterface) {
+  if (!relay?.push || !card || !isRelayed(card)) return
+  await $.http
+    .fetch(relay.url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relay-Key': relay.key }, body: JSON.stringify({ ...card, host: relay.host ?? '' }) })
+    .catch(() => undefined)
+}
+
+// The relay, pull side: the other PCs' cards into this PC's folder, where the band and ClaudeDash read them as any card.
+// A card the relay stops sending goes stale here as it would there (fromRelay), and readOthers drops it.
+async function pullCards($: EngineInterface, now: number) {
+  if (!relay?.pull || !dir) return
+  const last = (await $.fs.list(dir).catch(() => [])).find(f => f.name === '.relay-pull')?.mtimeMs ?? 0
+  if (now - last < PULL_MS) return
+  await $.fs.write(`${dir}/.relay-pull`, String(now)).catch(() => undefined)
+  const r = await $.http.fetch(relay.url, { headers: { 'X-Relay-Key': relay.key } }).catch(() => null)
+  if (!r?.ok) return
+  let cards: (BoardCard & { ageMs?: number })[] = []
+  try {
+    cards = (JSON.parse(r.text) as { cards?: (BoardCard & { ageMs?: number })[] }).cards ?? []
+  } catch {
+    return
+  }
+  for (const c of cards) {
+    if (!c || typeof c.session !== 'string' || !/^[\w-]{8,80}$/.test(c.session) || c.session === card?.session || !isRelayed(c)) continue
+    await $.fs.write(`${dir}/${c.session}.json`, JSON.stringify(fromRelay(c, now))).catch(() => undefined)
+  }
 }
 
 async function readOthers($: EngineInterface) {
   if (!dir) return
   const now = await $.clock.now()
+  await pullCards($, now)
   const entries = await $.fs.list(dir).catch(() => [])
   const fresh = entries.filter(f => f.kind === 'file' && f.name.endsWith('.json') && now - f.mtimeMs < 120_000)
   const cards: BoardCard[] = []
@@ -245,6 +281,7 @@ export const register: Register = on => {
     const now = await $.clock.now()
     dir = `${home}/.claude/staff-board`
     file = `${dir}/${session}.json`
+    relay = parseRelay(await $.fs.read(`${home}/.claude/staff-board-relay.json`).catch(() => ''))
     card = {
       session,
       name: staffName || task || `Session ${session.slice(0, 4)}`,
