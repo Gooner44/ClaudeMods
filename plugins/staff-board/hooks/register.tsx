@@ -59,6 +59,20 @@ let relay: Relay | null = null
 const PULL_MS = 4_000
 const agentActivity: Record<string, string> = {}
 const agentTool: Record<string, string> = {}
+// When each agent last did something, and when its turn last ended (0.10): the card carries both, so a board can tell how
+// long a waiting agent has been quiet and whether it finished. A stamp must never break the call it rides on.
+const agentAt: Record<string, number> = {}
+const agentDone: Record<string, number> = {}
+async function stamp($: EngineInterface, id: string, isDone = false) {
+  try {
+    const now = await $.clock.now()
+    agentAt[id] = now
+    if (isDone) agentDone[id] = now
+    else delete agentDone[id]
+  } catch {
+    // no clock, no stamp
+  }
+}
 // /staff-demo: pretend agents on this card until then (0 = none).
 let demoUntil = 0
 let demo: BoardAgent[] = []
@@ -84,6 +98,8 @@ async function flush($: EngineInterface, force = false) {
       activity: agentActivity[a.id],
       tool: agentTool[a.id],
       ...agentModel[a.id],
+      lastAt: agentAt[a.id],
+      doneAt: agentDone[a.id],
     }))
   if (demo.length) agents.push(...demo)
   // A job is a session nothing draws on (a claude -p run); the desktop app and the phone attach
@@ -297,7 +313,14 @@ export const register: Register = on => {
     // A reload starts the card over; keep whether its last reply has been seen.
     try {
       const was = JSON.parse(await $.fs.read(file)) as BoardCard
-      if (was.session === session) card = { ...card, repliedAt: was.repliedAt, promptedAt: was.promptedAt, reply: was.reply, task: was.task }
+      if (was.session === session) {
+        card = { ...card, repliedAt: was.repliedAt, promptedAt: was.promptedAt, reply: was.reply, task: was.task }
+        // ...and when each agent last did something, so a reload does not restart a waiting agent's clock.
+        for (const a of was.agents ?? []) {
+          if (a.lastAt && !agentAt[a.id]) agentAt[a.id] = a.lastAt
+          if (a.doneAt && !agentDone[a.id]) agentDone[a.id] = a.doneAt
+        }
+      }
     } catch {
       // No card yet: a new session.
     }
@@ -328,6 +351,7 @@ export const register: Register = on => {
   on('turn.step', async function* ($, e, next) {
     const effort = typeof e.effort === 'string' ? e.effort : undefined
     if (e.agentId) {
+      await stamp($, e.agentId)
       const was = agentModel[e.agentId]
       if (was?.model !== e.model || was?.effort !== effort) {
         agentModel[e.agentId] = { model: e.model, effort }
@@ -345,6 +369,7 @@ export const register: Register = on => {
       delete agentActivity[e.agentId]
       delete agentTool[e.agentId]
       delete agentModel[e.agentId]
+      await stamp($, e.agentId, true)
     } else {
       const reply = replyOf(e.answer ?? '')
       change({ status: 'idle', activity: undefined, since: undefined, ...NOT_WAITING, repliedAt: await $.clock.now(), ...(reply ? { reply } : {}) })
@@ -359,6 +384,7 @@ export const register: Register = on => {
     if (e.agentId) {
       agentActivity[e.agentId] = what
       agentTool[e.agentId] = tool
+      await stamp($, e.agentId)
       isDirty = true
     } else change({ activity: what })
     // A question waits on the person from the start; a permission prompt says so itself (below).
@@ -367,6 +393,8 @@ export const register: Register = on => {
     try {
       return await next(e)
     } finally {
+      // The call came back: for an agent that is the last thing it did.
+      if (e.agentId) await stamp($, e.agentId)
       // Answered, allowed or refused: the call this wait was for has gone on.
       if (card?.waitingOn && (isQuestion || card.waitingTool === tool)) change(NOT_WAITING)
     }

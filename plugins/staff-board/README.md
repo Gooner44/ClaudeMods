@@ -23,6 +23,8 @@ In the desktop app, hover a character for its model, effort and full task. A ses
 
 Each agent a session runs is a Clawd two thirds the size, in its model's colour, pacing back and forth while it works, with one word beneath for what it's doing: `bash`, `reading`, `writing`, `searching`, `browsing`, `delegating`, `thinking`, the server's name for an MCP tool, or `starting` and `waiting` while it isn't running. That's all the band shows about an agent; hover the figure for its name, its job and the exact call. `/staff` lists the full line for each.
 
+An agent that has finished stays on its session's card as `waiting` for as long as the session keeps it. Since 0.10 each agent on a card also carries two times: when it last did something (`lastAt`: a model request, a tool call starting or ending) and when its turn last ended (`doneAt`). The band doesn't draw them; they are there for boards that do, such as ClaudeDash, which flags an agent that has been quiet for 20 minutes and says whether it is done or stalled. They travel with the card through the relay, so they work for a session on another PC.
+
 ### Scheduled tasks (0.8)
 
 A session one of the desktop app's scheduled tasks started (the app's record of it has a `scheduledTaskId`) never gets a tile of its own, even though the task gives it a title. While it works it shows at the end of the band as a small figure like an agent's, in its model's colour, with one word from its title: the last word before any brackets, so "Remote Control check (Claude + Aesop)" reads `check`. When the run finishes it leaves, as a finished agent does. `/staff` lists it as a job.

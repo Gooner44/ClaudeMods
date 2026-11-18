@@ -79,6 +79,15 @@ export function verbOf(tool: string | undefined, status: string): string {
   }
 }
 
+// How long an agent that is not working has been quiet, from the stamps on its card (0.10): since its turn ended (done),
+// or since the last thing it did (quiet in the middle of a turn). Undefined while it works or when the card has no stamps
+// (an older version of the mod, or a reload since the agent last did anything).
+export function quietOf(a: Pick<BoardAgent, 'status' | 'lastAt' | 'doneAt'>): { since: number; isDone: boolean } | undefined {
+  if (a.status === 'running' || a.status === 'pending') return undefined
+  if (a.doneAt && a.doneAt >= (a.lastAt ?? 0)) return { since: a.doneAt, isDone: true }
+  return a.lastAt ? { since: a.lastAt, isDone: false } : undefined
+}
+
 // Pretend agents for the band demo (/staff-demo, and ClaudeDash's "Demo agents" button; Tarl, 2026-10-10:
 // see the small figures without spending real agent time). Five of them, each on a random tool, model
 // and effort. The tool and state are re-rolled on every call so the words change; the model and effort

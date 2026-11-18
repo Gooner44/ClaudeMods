@@ -12,6 +12,10 @@ export type BoardAgent = {
   // The model and effort its last request ran on ('ultracode' when its turn asked for it).
   model?: string
   effort?: string
+  // When it last did something (a model request, a tool call starting or ending) and when its turn last ended (0.10), in
+  // the writing PC's clock. A board uses them to say how long a waiting agent has been quiet, and whether it is done.
+  lastAt?: number
+  doneAt?: number
 }
 
 // One session's card: what it writes to the shared folder and what every board draws.

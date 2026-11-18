@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { BoardCard } from '../types'
-import { FADE_MS, asText, fromRelay, isRelayed, parseRelay, sawReply, beneath, bubbleOf, demoAgents, describe, desktopMeta, idleLine, isPrompt, isYourTurn, liveCards, ownerOf, replyOf, roster, runWord, scheduledRuns, summary, taskOf, verbOf } from './board'
+import { FADE_MS, asText, fromRelay, isRelayed, parseRelay, sawReply, beneath, bubbleOf, demoAgents, describe, quietOf, desktopMeta, idleLine, isPrompt, isYourTurn, liveCards, ownerOf, replyOf, roster, runWord, scheduledRuns, summary, taskOf, verbOf } from './board'
 
 const NOW = 1_800_000_000_000
 const card = (over: Partial<BoardCard>): BoardCard => ({
@@ -224,4 +224,14 @@ test('relay: a reply from another PC keeps its bubble until Tarl writes to it (0
   // Its focus stamp doesn't count as Tarl leaving a session here.
   const here = card({ session: 'h', desktopId: 'local_h', focusedAt: NOW - 9_000, repliedAt: NOW - 5_000, promptedAt: NOW - 8_000, status: 'idle' })
   expect(sawReply(here, [here, { ...up, focusedAt: NOW - 6_000 }])).toBe(true)
+})
+
+test('a waiting agent is quiet since its turn ended, or since the last thing it did', () => {
+  expect(quietOf({ status: 'running', lastAt: NOW - 5_000 })).toBe(undefined)
+  expect(quietOf({ status: 'pending' })).toBe(undefined)
+  expect(quietOf({ status: 'waiting' })).toBe(undefined)
+  expect(quietOf({ status: 'waiting', lastAt: NOW - 9_000, doneAt: NOW - 9_000 })).toEqual({ since: NOW - 9_000, isDone: true })
+  // Sent a new message since: the turn that ended is no longer its last word.
+  expect(quietOf({ status: 'waiting', lastAt: NOW - 2_000, doneAt: NOW - 9_000 })).toEqual({ since: NOW - 2_000, isDone: false })
+  expect(quietOf({ status: 'idle', lastAt: NOW - 4_000 })).toEqual({ since: NOW - 4_000, isDone: false })
 })
