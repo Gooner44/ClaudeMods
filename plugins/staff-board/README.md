@@ -25,6 +25,20 @@ Each agent a session runs is a Clawd two thirds the size, in its model's colour,
 
 An agent that has finished stays on its session's card as `waiting` for as long as the session keeps it. Since 0.10 each agent on a card also carries two times: when it last did something (`lastAt`: a model request, a tool call starting or ending) and when its turn last ended (`doneAt`). The band doesn't draw them; they are there for boards that do, such as ClaudeDash, which flags an agent that has been quiet for 20 minutes and says whether it is done or stalled. They travel with the card through the relay, so they work for a session on another PC.
 
+### Running work (0.11)
+
+A session or agent that starts something with `run_in_background` (tests, a build, a Monitor) and ends its turn to wait is not done: the work runs on. When a turn ends, the `Stop` and `SubagentStop` hooks list the session's background work still in flight, and the card keeps it as `running` (what it is, when it started, and the agent that started it, taken from the tool call that put it in the background). Background subagents are left out: each is already a figure of its own. An idle tile shows `⚙ 2 running` instead of `idle`, the full line (`⚙ 2 running: run-tests.ps1 · 14m, monitor · 3m`) in its hover and in `/staff`; an agent whose turn ended with work still running says `⚙ running`. ClaudeDash draws the same in gold. The list is refreshed at each turn's end, so a task that finishes mid-turn leaves at the next one; an entry is hidden after 12 hours whatever happens, and goes with the card when the session closes.
+
+Work started outside Claude (a detached UE build) can be added by hand:
+
+```
+node <plugin>/bin/working.js start "UE build"      # prints its id
+node <plugin>/bin/working.js stop "UE build"       # by what it says, or by id
+node <plugin>/bin/working.js list
+```
+
+From a Claude session's shell it is filed under that session (`CLAUDE_CODE_SESSION_ID`); `--staff Donnie` files it under a staff name instead, so any live session with that name shows it, and it outlives the session that started it. The entries are kept in `~/.claude/staff-board/running/`, read every 10 seconds.
+
 ### Scheduled tasks (0.8)
 
 A session one of the desktop app's scheduled tasks started (the app's record of it has a `scheduledTaskId`) never gets a tile of its own, even though the task gives it a title. While it works it shows at the end of the band as a small figure like an agent's, in its model's colour, with one word from its title: the last word before any brackets, so "Remote Control check (Claude + Aesop)" reads `check`. When the run finishes it leaves, as a finished agent does. `/staff` lists it as a job.

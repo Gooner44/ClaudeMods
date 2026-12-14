@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { BoardCard } from '../types'
-import { FADE_MS, asText, fromRelay, isRelayed, parseRelay, sawReply, beneath, bubbleOf, demoAgents, describe, quietOf, desktopMeta, idleLine, isPrompt, isYourTurn, liveCards, ownerOf, replyOf, roster, runWord, scheduledRuns, summary, taskOf, verbOf } from './board'
+import { FADE_MS, RUNNING_MAX_MS, asText, liveRunning, parseManual, runningAfter, runningLine, runningWhat, fromRelay, isRelayed, parseRelay, sawReply, beneath, bubbleOf, demoAgents, describe, quietOf, desktopMeta, idleLine, isPrompt, isYourTurn, liveCards, ownerOf, replyOf, roster, runWord, scheduledRuns, summary, taskOf, verbOf } from './board'
 
 const NOW = 1_800_000_000_000
 const card = (over: Partial<BoardCard>): BoardCard => ({
@@ -234,4 +234,49 @@ test('a waiting agent is quiet since its turn ended, or since the last thing it 
   // Sent a new message since: the turn that ended is no longer its last word.
   expect(quietOf({ status: 'waiting', lastAt: NOW - 2_000, doneAt: NOW - 9_000 })).toEqual({ since: NOW - 2_000, isDone: false })
   expect(quietOf({ status: 'idle', lastAt: NOW - 4_000 })).toEqual({ since: NOW - 4_000, isDone: false })
+})
+
+test('running work: a Stop lists the background work, a board shows it with how long (0.11)', () => {
+  const shell = { id: 'b1', type: 'shell', status: 'running', description: 'Run the tests', command: 'powershell -File F:/x/run-tests.ps1 -All' }
+  const mon = { id: 'm1', type: 'monitor', status: 'running', description: 'watch the build log' }
+  const sub = { id: 'a1', type: 'subagent', status: 'running', description: 'Explore', agent_type: 'Explore' }
+  expect(runningWhat(shell)).toBe('run-tests.ps1')
+  expect(runningWhat({ id: 'b2', type: 'shell', description: 'Sleep a while', command: 'sleep 300' })).toBe('Sleep a while')
+  expect(runningWhat(mon)).toBe('watch the build log')
+  expect(runningWhat({ id: 'w', type: 'workflow', name: 'nightly' })).toBe('nightly')
+  // The tool call that backgrounded it said when and which agent; a subagent is a figure of its own, not running work.
+  const got = runningAfter(undefined, [shell, mon, sub], NOW, { b1: { at: NOW - 14 * 60_000, agentId: 'ag' } })
+  expect(got).toEqual([
+    { id: 'b1', kind: 'shell', what: 'run-tests.ps1', startedAt: NOW - 14 * 60_000, agentId: 'ag' },
+    { id: 'm1', kind: 'monitor', what: 'watch the build log', startedAt: NOW },
+  ])
+  expect(runningLine(got, NOW + 3 * 60_000)).toBe('⚙ 2 running: run-tests.ps1 · 17m, watch the build log · 3m')
+  expect(runningLine([got[1]!], NOW + 40 * 60_000)).toBe('⚙ running: watch the build log · 40m')
+  // The next Stop keeps the first-seen time and drops what finished.
+  expect(runningAfter(got, [mon], NOW + 60_000)).toEqual([got[1]])
+  expect(runningAfter(got, [], NOW + 60_000)).toEqual([])
+  expect(runningLine([], NOW)).toBe('')
+})
+
+test('running work: an agent stop settles its own entries and leaves the others for the session Stop (0.11)', () => {
+  const was = [
+    { id: 'b1', kind: 'shell', what: 'tests', startedAt: NOW - 60_000, agentId: 'ag' },
+    { id: 'b2', kind: 'shell', what: 'main', startedAt: NOW - 60_000 },
+    { id: 'h1', kind: 'manual', what: 'UE build', startedAt: NOW - 60_000, manual: true },
+  ]
+  // Its list holds a new task nobody claimed: put down to it. Its own b1 is gone; b2 (not its) stands; the hand entry stays.
+  const got = runningAfter(was, [{ id: 'b3', type: 'shell', command: 'node x.js' }], NOW, {}, 'ag')
+  expect(got.map(r => [r.id, r.agentId])).toEqual([['b3', 'ag'], ['b2', undefined], ['h1', undefined]])
+  // A finished status is not in flight.
+  expect(runningAfter(was, [{ id: 'b2', type: 'shell', status: 'completed' }], NOW).map(r => r.id)).toEqual(['h1'])
+})
+
+test('running work: hand entries and old ones (0.11)', () => {
+  const json = JSON.stringify({ entries: [{ id: 'ue', what: 'UE build', startedAt: NOW - 40 * 60_000 }, { id: 'old', what: 'forgotten', startedAt: NOW - RUNNING_MAX_MS - 1 }, { what: 'no id' }] })
+  expect(parseManual(json, NOW)).toEqual([{ id: 'ue', kind: 'manual', what: 'UE build', startedAt: NOW - 40 * 60_000, manual: true }])
+  expect(parseManual('', NOW)).toEqual([])
+  expect(liveRunning([{ id: 'x', kind: 'shell', what: 'x', startedAt: NOW + 5_000 }], NOW).length).toBe(1)
+  expect(liveRunning(undefined, NOW)).toEqual([])
+  const c = card({ running: [{ id: 'ue', kind: 'manual', what: 'UE build', startedAt: NOW - 40 * 60_000, manual: true }] })
+  expect(asText(c, [], NOW)).toContain('⚙ running: UE build · 40m')
 })

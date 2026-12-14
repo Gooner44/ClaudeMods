@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { BoardAgent, BoardCard } from '../types'
-import type { Bubble, Relay } from './board'
-import { DEMO_MS, ago, asText, beneath, bubbleOf, demoAgents, describe, desktopMeta, fromRelay, idleLine, isPrompt, isRelayed, liveCards, parseRelay, ownerOf, replyOf, roster, runWord, scheduledRuns, signature, summary, taskOf, verbOf } from './board'
+import type { BoardAgent, BoardCard, BoardRunning } from '../types'
+import type { BackgroundTask, Bubble, Relay } from './board'
+import { DEMO_MS, ago, asText, liveRunning, parseManual, runningAfter, runningLine, beneath, bubbleOf, demoAgents, describe, desktopMeta, fromRelay, idleLine, isPrompt, isRelayed, liveCards, parseRelay, ownerOf, replyOf, roster, runWord, scheduledRuns, signature, summary, taskOf, verbOf } from './board'
 import { SMALL_H, SMALL_W, SPRITE_COLUMNS, SPRITE_ROWS, SVG_H, SVG_W, cells, dimmed, frameFor, hex, modelColor, modelName, svgClawd } from './sprite'
 
 // Every session on this PC writes its card to ~/.claude/staff-board/<session id>.json and reads
@@ -73,6 +73,31 @@ async function stamp($: EngineInterface, id: string, isDone = false) {
     // no clock, no stamp
   }
 }
+// Running work (0.11, 2026-12-14): when each backgrounded task started and which agent started it, from the tool call that put it in
+// the background (its result names the task). A Stop's list of the session's background work is matched against it (board.ts runningAfter).
+const taskStart: Record<string, { at: number; agentId?: string }> = {}
+// The hand entries file bin/working.js writes, for this session and for its staff name (a shell with no session id).
+let manualSig = ''
+async function readManual($: EngineInterface) {
+  if (!card || !dir) return
+  const now = await $.clock.now()
+  const files = [card.session, staffName ? `staff-${staffName.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}` : ''].filter(Boolean)
+  const manual: BoardRunning[] = []
+  for (const f of files) manual.push(...parseManual(await $.fs.read(`${dir}/running/${f}.json`).catch(() => ''), now))
+  const sig = JSON.stringify(manual)
+  if (sig === manualSig) return
+  manualSig = sig
+  change({ running: [...(card.running ?? []).filter(r => !r.manual), ...manual] })
+}
+// A Stop or an agent's SubagentStop listed the session's background work: the card's running list from it, written at once.
+async function noteStop($: EngineInterface, tasks: BackgroundTask[] | undefined, agentId?: string) {
+  if (!card || !Array.isArray(tasks)) return
+  const next = runningAfter(card.running, tasks, await $.clock.now(), taskStart, agentId)
+  if (JSON.stringify(next) === JSON.stringify(card.running ?? [])) return
+  change({ running: next })
+  await flush($, true)
+}
+
 // /staff-demo: pretend agents on this card until then (0 = none).
 let demoUntil = 0
 let demo: BoardAgent[] = []
@@ -106,7 +131,9 @@ async function flush($: EngineInterface, force = false) {
   // surfaces, so their sessions count as people-facing even when the SDK started them, and a
   // session the desktop app keeps is never a job, attached or not.
   const isJob = (await $.session.surfaces()).length === 0 && !card.desktopId
-  card = { ...card, agents, isJob, updatedAt: now }
+  // An entry older than RUNNING_MAX_MS goes, stopped or not.
+  const running = liveRunning(card.running, now)
+  card = { ...card, agents, isJob, ...(running.length || card.running ? { running } : {}), updatedAt: now }
   isDirty = false
   lastWrite = now
   await update($, me, () => card)
@@ -278,6 +305,26 @@ async function waitOn($: EngineInterface, kind: 'permission' | 'question', tool?
   await flush($, true)
 }
 
+// A tool call that put work in the background (a Bash or PowerShell run_in_background, a Monitor): when, and by which agent.
+// A TaskStop takes its task off the card at once. Never breaks the call it rides on.
+async function noteBackground($: EngineInterface, e: Record<string, unknown>, r: { result?: Record<string, unknown> } | undefined) {
+  try {
+    const tool = String(e.tool)
+    const res = r?.result
+    if (!res) return
+    const id = tool === 'Monitor' ? res.taskId : tool === 'Bash' || tool === 'PowerShell' ? res.backgroundTaskId : undefined
+    if (typeof id === 'string' && id && !taskStart[id]) {
+      taskStart[id] = { at: await $.clock.now(), ...(typeof e.agentId === 'string' ? { agentId: e.agentId } : {}) }
+    }
+    if (tool === 'TaskStop' && card?.running) {
+      const gone = String(res.task_id ?? e.task_id ?? e.shell_id ?? '')
+      if (card.running.some(x => x.id === gone)) change({ running: card.running.filter(x => x.id !== gone) })
+    }
+  } catch {
+    // no note
+  }
+}
+
 const seedOf = (id: string) => [...id].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) % 997, 0)
 
 // Ultracode is a word in the prompt (or the reminder that says it is on), not an effort level.
@@ -314,7 +361,7 @@ export const register: Register = on => {
     try {
       const was = JSON.parse(await $.fs.read(file)) as BoardCard
       if (was.session === session) {
-        card = { ...card, repliedAt: was.repliedAt, promptedAt: was.promptedAt, reply: was.reply, task: was.task }
+        card = { ...card, repliedAt: was.repliedAt, promptedAt: was.promptedAt, reply: was.reply, task: was.task, running: was.running }
         // ...and when each agent last did something, so a reload does not restart a waiting agent's clock.
         for (const a of was.agents ?? []) {
           if (a.lastAt && !agentAt[a.id]) agentAt[a.id] = a.lastAt
@@ -329,6 +376,7 @@ export const register: Register = on => {
 
     $.clock.every(FLUSH_MS, () => void flush($))
     $.clock.every(META_MS, () => void readMeta($))
+    $.clock.every(META_MS, () => void readManual($))
     // Every session reads and draws the board: one started by the desktop app or the SDK is not
     // interactive yet still has a person watching. A -p job reads a folder every 5 s and draws nothing.
     await $.command.register({ name: 'staff', description: 'List every session on this PC and the agents each is running' })
@@ -391,7 +439,9 @@ export const register: Register = on => {
     const isQuestion = !e.agentId && tool === 'AskUserQuestion'
     if (isQuestion) await waitOn($, 'question', undefined, (e as unknown as { questions?: { question?: string }[] }).questions?.[0]?.question)
     try {
-      return await next(e)
+      const r = await next(e)
+      await noteBackground($, e as unknown as Record<string, unknown>, r as unknown as { result?: Record<string, unknown> })
+      return r
     } finally {
       // The call came back: for an agent that is the last thing it did.
       if (e.agentId) await stamp($, e.agentId)
@@ -399,6 +449,16 @@ export const register: Register = on => {
       if (card?.waitingOn && (isQuestion || card.waitingTool === tool)) change(NOT_WAITING)
     }
   })
+
+  // Running work (0.11): the main loop's turn ended, or an agent's. Each lists the session's background work still in flight.
+  on('classic.Stop', async ($, e, next) => {
+    await noteStop($, (e as unknown as { background_tasks?: BackgroundTask[] }).background_tasks)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+  on('classic.SubagentStop', async ($, e, next) => {
+    await noteStop($, (e as unknown as { background_tasks?: BackgroundTask[] }).background_tasks, e.agent_id)
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   // A permission dialog is opening (for the main loop or one of its agents). Its answer arrives
   // as the tool call going on or being refused.
@@ -467,7 +527,8 @@ export const register: Register = on => {
       effort: a.effort,
       isWorking: WORKING.has(a.status),
       state: '',
-      work: verbOf(a.tool, a.status),
+      // Its turn ended with work still running in the background (0.11): "running", never "waiting".
+      work: !WORKING.has(a.status) && liveRunning(c.running, now).some(r => r.agentId === a.id) ? '⚙ running' : verbOf(a.tool, a.status),
       about: `${a.label}: ${a.job}${a.activity ? ` · ${a.activity}` : ''} (agent of ${c.name})`,
       isSmall: true,
     })
@@ -496,7 +557,8 @@ export const register: Register = on => {
         model: c.model,
         effort: c.effort,
         isWorking,
-        state: isWorking ? ago(c.since, now) || 'working' : 'idle',
+        // Idle with background work in flight (0.11): the gear and how many, the line itself in the hover.
+        state: isWorking ? ago(c.since, now) || 'working' : liveRunning(c.running, now).length ? `⚙ ${liveRunning(c.running, now).length} running` : 'idle',
         work: !isWorking
           ? idleLine(c)
           : c.waitingOn === 'permission'
@@ -506,7 +568,7 @@ export const register: Register = on => {
               : c.activity && c.activity !== 'thinking'
                 ? c.activity
                 : c.task ?? 'thinking',
-        about: isWorking ? c.task ?? '' : idleLine(c),
+        about: [isWorking ? c.task ?? '' : idleLine(c), runningLine(c.running, now)].filter(Boolean).join('\n'),
         bubble,
       }
       return [head, ...c.agents.map(a => agentTile(a, c))]

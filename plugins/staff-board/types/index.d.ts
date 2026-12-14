@@ -18,6 +18,18 @@ export type BoardAgent = {
   doneAt?: number
 }
 
+// Work left running in the background (0.11, 2026-12-14): a backgrounded shell, monitor or workflow the session's last
+// Stop listed, or an entry made by hand with bin/working.js (manual). startedAt is in the writing PC's clock; agentId is
+// the agent that started it, when known.
+export type BoardRunning = {
+  id: string
+  kind: string
+  what: string
+  startedAt: number
+  agentId?: string
+  manual?: boolean
+}
+
 // One session's card: what it writes to the shared folder and what every board draws.
 export type BoardCard = {
   session: string
@@ -55,6 +67,8 @@ export type BoardCard = {
   question?: string
   waitingSince?: number
   agents: BoardAgent[]
+  // Its background work still in flight (0.11), its agents' included (each entry names its agent).
+  running?: BoardRunning[]
   startedAt: number
   updatedAt: number
 }

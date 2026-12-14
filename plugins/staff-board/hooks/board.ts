@@ -1,4 +1,4 @@
-import type { BoardAgent, BoardCard } from '../types'
+import type { BoardAgent, BoardCard, BoardRunning } from '../types'
 
 // A card older than this is a session that closed without saying so (a crash, a reboot).
 export const STALE_MS = 90_000
@@ -188,6 +188,8 @@ export function asText(me: BoardCard | null, others: BoardCard[], now: number): 
     if (c.task) lines.push(`  - on: ${c.task}`)
     if (c.status === 'working' && c.activity) lines.push(`  - now: ${c.activity}`)
     for (const a of c.agents) lines.push(`  - agent ${a.label}: ${a.job || a.type} (${a.status}${a.activity ? `, ${a.activity}` : ''})`)
+    const run = runningLine(c.running, now)
+    if (run) lines.push(`  - ${run}`)
   }
   if (me) card(me, true)
   for (const c of others) card(c, false)
@@ -311,6 +313,77 @@ export function bubbleOf(c: BoardCard, now: number, all: BoardCard[] = []): Bubb
 // fading counts).
 export const signature = (cards: BoardCard[], now = 0) =>
   JSON.stringify(cards.map(c => ({ ...c, updatedAt: 0, faded: now ? bubbleOf(c, now)?.isFaded : undefined })))
+
+// ---- Running work (0.11, Tarl 2026-12-14: "Yes, go with running, build it"). A session or agent that starts tests with
+// run_in_background and ends its turn to wait is not done: its work runs on. The plain Stop and SubagentStop hooks list the
+// session's in-flight background work (background_tasks); the card keeps it as `running`, so a board can show "⚙ running
+// run-tests.ps1 · 14m" in gold instead of a grey "done". The word is "running", never "waiting" (that means waiting for your OK).
+// Work started outside Claude (a detached UE build) is added by hand with bin/working.js, marked `manual`.
+export type BackgroundTask = { id: string; type: string; status?: string; description?: string; command?: string; agent_type?: string; server?: string; tool?: string; name?: string }
+
+// Shown for at most this long: an entry nobody stopped (a session that closed mid-run, a hand entry left on) goes.
+export const RUNNING_MAX_MS = 12 * 3_600_000
+// A card carries at most this many (the relay takes 64 KB a card).
+const RUNNING_CAP = 12
+
+// What a background task is, in a few words: a shell command's script ("run-tests.ps1"), else its description; a monitor's
+// description or tool; a workflow's name.
+const SCRIPT = /[\w.-]+\.(?:ps1|psm1|cmd|bat|sh|js|mjs|cjs|ts|py|exe)\b/i
+export function runningWhat(t: BackgroundTask): string {
+  const script = t.command?.match(SCRIPT)?.[0]
+  const raw = (t.type === 'shell' ? script || t.description || t.command : t.type === 'workflow' ? t.name || t.description : t.description || t.tool || t.name) || t.type
+  return clip(raw.replace(/\.\.\. \[\+\d+ chars\]$/, ''), 40)
+}
+
+// The card's running list after a Stop (or an agent's SubagentStop) reported `tasks`: the session's background work, less
+// subagents (each is already a figure of its own). `known` is when each task started and which agent started it, from the
+// tool call that put it in the background; failing that it keeps the time it was first seen. `agentId` is the agent whose turn
+// just ended (SubagentStop): its own entries not in the list have finished, and a task nobody claimed that is new here is put
+// down to it (best effort). A Stop (no agentId) speaks for the whole session, so its list replaces every reported entry.
+// Hand entries (manual) are left alone.
+export function runningAfter(
+  was: BoardRunning[] | undefined,
+  tasks: BackgroundTask[] | undefined,
+  now: number,
+  known: Record<string, { at: number; agentId?: string }> = {},
+  agentId?: string,
+): BoardRunning[] {
+  const before = new Map((was ?? []).filter(r => !r.manual).map(r => [r.id, r]))
+  const live = (tasks ?? []).filter(t => t && typeof t.id === 'string' && t.type !== 'subagent' && t.status !== 'completed' && t.status !== 'failed' && t.status !== 'killed')
+  const ids = new Set(live.map(t => t.id))
+  const out: BoardRunning[] = live.map(t => {
+    const old = before.get(t.id)
+    const k = known[t.id]
+    const owner = k?.agentId ?? old?.agentId ?? (agentId && !old ? agentId : undefined)
+    return { id: t.id, kind: t.type, what: runningWhat(t), startedAt: k?.at ?? old?.startedAt ?? now, ...(owner ? { agentId: owner } : {}) }
+  })
+  // An agent's stop may list only its own work: the others' entries stand until the session's next Stop.
+  if (agentId) for (const r of before.values()) if (!ids.has(r.id) && r.agentId !== agentId) out.push(r)
+  return [...out, ...(was ?? []).filter(r => r.manual)].slice(0, RUNNING_CAP)
+}
+
+// The entries still worth showing: younger than RUNNING_MAX_MS (a time ahead of this PC's clock counts as now).
+export const liveRunning = (list: BoardRunning[] | undefined, now: number): BoardRunning[] =>
+  (list ?? []).filter(r => r && now - Math.min(r.startedAt, now) < RUNNING_MAX_MS)
+
+// One line for a tile: "⚙ running: UE build · 40m" for one, "⚙ 2 running: tests · 14m, monitor · 3m" for more.
+export function runningLine(list: BoardRunning[] | undefined, now: number): string {
+  const live = liveRunning(list, now)
+  if (!live.length) return ''
+  const one = (r: BoardRunning) => `${r.what} · ${ago(Math.min(r.startedAt, now), now).replace('just now', '<1m')}`
+  return `⚙ ${live.length > 1 ? `${live.length} ` : ''}running: ${live.map(one).join(', ')}`
+}
+
+// The hand entries file bin/working.js keeps ({ entries: BoardRunning[] }), as a list; [] when missing or wrong.
+export function parseManual(json: string, now: number): BoardRunning[] {
+  try {
+    const j = JSON.parse(json) as { entries?: BoardRunning[] }
+    return liveRunning((j.entries ?? []).filter(r => r && typeof r.id === 'string' && typeof r.what === 'string' && typeof r.startedAt === 'number'), now)
+      .map(r => ({ id: r.id, kind: 'manual', what: clip(r.what, 40), startedAt: r.startedAt, manual: true }))
+  } catch {
+    return []
+  }
+}
 
 // ---- The relay (0.9, 2026-11-13). Tarl: "add Upstairs as a permanent staff member with the same alert icons in Staff board
 // and ClaudeDash". The Upstairs chat runs on another PC, so its card never reaches this PC's folder. With
