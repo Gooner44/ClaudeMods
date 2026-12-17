@@ -212,10 +212,12 @@ export type Rollup = { rows: StaffRow[]; other: BoardCard[] }
 // job run under a staff name, that name; a starter that is itself a sub chat passes it on to its own.
 export function rollup(cards: BoardCard[], parents: Record<string, ParentRef | undefined> = {}): Rollup {
   const live = cards.filter(c => c && !c.scheduledTask)
+  // A card without a name (seen 2026-12-17) must not stop the board.
+  const nm = (c: BoardCard) => String(c.name ?? '').toLowerCase()
   const rows: StaffRow[] = []
   const subsOf = new Map<BoardCard, BoardCard[]>()
-  for (const c of live.filter(x => x.staff && !x.isJob).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (rows.some(r => r.card.name.toLowerCase() === c.name.toLowerCase())) continue
+  for (const c of live.filter(x => x.staff && !x.isJob && nm(x)).sort((a, b) => nm(a).localeCompare(nm(b)))) {
+    if (rows.some(r => nm(r.card) === nm(c))) continue
     const row = { card: c, subs: [] as BoardCard[] }
     rows.push(row)
     subsOf.set(c, row.subs)
@@ -224,7 +226,7 @@ export function rollup(cards: BoardCard[], parents: Record<string, ParentRef | u
   const rest = live.filter(c => !isRow(c))
   const byName = (name: string) => {
     const n = name.trim().toLowerCase()
-    return rows.find(r => r.card.name.toLowerCase() === n)?.card ?? rest.find(c => c.name.toLowerCase() === n)
+    return rows.find(r => nm(r.card) === n)?.card ?? rest.find(c => nm(c) === n)
   }
   const byId = (id: string | undefined) =>
     id && id.length >= 8 ? live.find(c => c.desktopId === id || c.session === id || (!!c.desktopId && (c.desktopId.startsWith(id) || id.startsWith(c.desktopId))) || c.session.startsWith(id)) : undefined
@@ -234,7 +236,7 @@ export function rollup(cards: BoardCard[], parents: Record<string, ParentRef | u
     if (viaRef && viaRef !== c) return viaRef
     const viaSpawn = c.spawnedFrom ? live.find(o => o !== c && o.desktopId === c.spawnedFrom) : undefined
     if (viaSpawn) return viaSpawn
-    return c.staff ? rows.find(r => r.card.name.toLowerCase() === c.name.toLowerCase())?.card : undefined
+    return c.staff ? rows.find(r => nm(r.card) === nm(c))?.card : undefined
   }
   const other: BoardCard[] = []
   for (const c of rest) {
