@@ -167,54 +167,133 @@ export const ago = (from: number | undefined, now: number) => {
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
-// The status line: the others at a glance, "Aesop working · 1 agent | 2 jobs".
-export function summary(others: BoardCard[]): string | undefined {
-  const standing = others.filter(c => !c.isJob)
-  const jobs = others.filter(c => c.isJob)
-  const parts = standing.map(c => {
-    const n = c.agents.length
-    return `${c.name} ${c.status}${n ? ` · ${n} agent${n > 1 ? 's' : ''}` : ''}`
+// ---- Sub chats (0.12, Tarl 2026-12-17: "instead of adding each sub chat as a staff member, I'd like to see on the main staff
+// members, Aesop, Claude, Donnie, Workshop ... some marker that shows how many sub chats they have"). Only the staff get rows;
+// every other live session (a working session a staff chat started, a job) is a sub chat of the staff member who started it, a
+// count on that row, its agents and running work shown with that row's. One with no staff member found is counted on a muted
+// "Other sub chats" line.
+
+// Who started a working session, from the marker block that opens its first prompt:
+// "[Working session] Started by: Claude (local_7835efa5, whitelightning5) at …". The id is the starter's session id, when given.
+export type ParentRef = { name: string; id?: string }
+const MARKER = /\[Working session\][ \t]*Started by:[ \t]*([A-Za-z][\w .'-]*?)[ \t]*(?:\(([^,)\s]*)|\b(?:at|on)\b|$)/m
+export function parentFromMarker(text: string): ParentRef | undefined {
+  const m = text.match(MARKER)
+  if (!m) return undefined
+  const name = m[1]!.trim()
+  return name ? { name, ...(m[2] && m[2].length >= 8 ? { id: m[2] } : {}) } : undefined
+}
+
+// The marker in a transcript's first user message: `head` is the start of the session's .jsonl (a line cut off at the end of the
+// range is read as it stands).
+export function transcriptParent(head: string): ParentRef | undefined {
+  const line = head.split('\n').find(l => /"type"\s*:\s*"user"/.test(l))
+  if (!line) return undefined
+  try {
+    const j = JSON.parse(line) as { message?: { content?: string | { type?: string; text?: string }[] } }
+    const content = j.message?.content
+    const text = typeof content === 'string' ? content : (content ?? []).map(p => (p && p.type === 'text' ? p.text ?? '' : '')).join('\n')
+    return parentFromMarker(text)
+  } catch {
+    return parentFromMarker(line.replace(/\\n/g, '\n').replace(/\\"/g, '"'))
+  }
+}
+
+// Where Claude Code keeps a session's transcript: ~/.claude/projects/<the working folder, every character not a letter or digit
+// made '-'>/<session>.jsonl.
+export const projectDirOf = (cwd: string) => (cwd || '').replace(/[^a-zA-Z0-9]/g, '-')
+
+export type StaffRow = { card: BoardCard; subs: BoardCard[] }
+export type Rollup = { rows: StaffRow[]; other: BoardCard[] }
+
+// The staff rows and who sits under each. `cards` are the live ones (this session's own included); `parents` names the starter of
+// a session whose card doesn't say (an older mod's card, from its transcript). A scheduled task's run is neither (see scheduledRuns).
+// The starter is found by the card's own parent, then `parents`, then the session the desktop app says spawned it, then, for a
+// job run under a staff name, that name; a starter that is itself a sub chat passes it on to its own.
+export function rollup(cards: BoardCard[], parents: Record<string, ParentRef | undefined> = {}): Rollup {
+  const live = cards.filter(c => c && !c.scheduledTask)
+  const rows: StaffRow[] = []
+  const subsOf = new Map<BoardCard, BoardCard[]>()
+  for (const c of live.filter(x => x.staff && !x.isJob).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (rows.some(r => r.card.name.toLowerCase() === c.name.toLowerCase())) continue
+    const row = { card: c, subs: [] as BoardCard[] }
+    rows.push(row)
+    subsOf.set(c, row.subs)
+  }
+  const isRow = (c: BoardCard) => subsOf.has(c)
+  const rest = live.filter(c => !isRow(c))
+  const byName = (name: string) => {
+    const n = name.trim().toLowerCase()
+    return rows.find(r => r.card.name.toLowerCase() === n)?.card ?? rest.find(c => c.name.toLowerCase() === n)
+  }
+  const byId = (id: string | undefined) =>
+    id && id.length >= 8 ? live.find(c => c.desktopId === id || c.session === id || (!!c.desktopId && (c.desktopId.startsWith(id) || id.startsWith(c.desktopId))) || c.session.startsWith(id)) : undefined
+  const starterOf = (c: BoardCard): BoardCard | undefined => {
+    const ref = c.parent ? { name: c.parent, id: c.parentId } : parents[c.session]
+    const viaRef = ref ? byName(ref.name) ?? byId(ref.id) : undefined
+    if (viaRef && viaRef !== c) return viaRef
+    const viaSpawn = c.spawnedFrom ? live.find(o => o !== c && o.desktopId === c.spawnedFrom) : undefined
+    if (viaSpawn) return viaSpawn
+    return c.staff ? rows.find(r => r.card.name.toLowerCase() === c.name.toLowerCase())?.card : undefined
+  }
+  const other: BoardCard[] = []
+  for (const c of rest) {
+    let at: BoardCard | undefined = c
+    const seen = new Set<BoardCard>()
+    while (at && !isRow(at) && !seen.has(at)) {
+      seen.add(at)
+      at = starterOf(at)
+    }
+    if (at && isRow(at)) subsOf.get(at)!.push(c)
+    else other.push(c)
+  }
+  const order = (a: BoardCard, b: BoardCard) => b.startedAt - a.startedAt
+  for (const r of rows) r.subs.sort(order)
+  return { rows, other: other.sort(order) }
+}
+
+// A sub chat on a hover or a phone line: its name and where it stands ("replied, your turn" while Tarl hasn't answered).
+export const subLine = (c: BoardCard) => `${c.name} (${c.status === 'working' ? (c.waitingOn ? `waiting on ${c.waitingOn}` : 'working') : isYourTurn(c) ? 'replied, your turn' : c.isJob ? 'job' : 'idle'})`
+
+// The marker on a staff row: "Sub chats 3", nothing at none.
+export const subChatsMark = (n: number) => (n > 0 ? `Sub chats ${n}` : '')
+
+// The status line: the staff at a glance, "Aesop working · 1 agent · 2 sub chats | Claude idle | 1 other".
+export function summary(r: Rollup): string | undefined {
+  const parts = r.rows.map(({ card: c, subs }) => {
+    const n = c.agents.length + subs.reduce((k, s) => k + s.agents.length, 0)
+    return `${c.name} ${c.status}${n ? ` · ${n} agent${n > 1 ? 's' : ''}` : ''}${subs.length ? ` · ${subs.length} sub chat${subs.length > 1 ? 's' : ''}` : ''}`
   })
-  if (jobs.length) parts.push(`${jobs.length} job${jobs.length > 1 ? 's' : ''}`)
+  if (r.other.length) parts.push(`${r.other.length} other`)
   return parts.length ? parts.join(' | ') : undefined
 }
 
-// The board as plain text, for the /staff command's row (what the phone shows).
-export function asText(me: BoardCard | null, others: BoardCard[], now: number): string {
+// The board as plain text, for the /staff command's row (what the phone shows): each staff member, its agents and its sub chats'
+// (each with the sub chat named), then the sub chats nobody claimed and the scheduled runs, in full.
+export function asText(me: BoardCard | null, others: BoardCard[], now: number, parents: Record<string, ParentRef | undefined> = {}): string {
   const lines: string[] = []
-  const card = (c: BoardCard, isMe: boolean) => {
-    const head = `${c.status === 'working' ? '●' : '○'} **${c.name}**${isMe ? ' (this session)' : ''}${c.isJob || c.scheduledTask ? ' (job)' : ''}: ${c.status}${c.status === 'working' && c.since ? ` ${ago(c.since, now)}` : ''}`
+  const agentLines = (c: BoardCard, via?: string) => {
+    for (const a of c.agents) lines.push(`  - agent ${a.label}${via ? ` (in ${via})` : ''}: ${a.job || a.type} (${a.status}${a.activity ? `, ${a.activity}` : ''})`)
+    const run = runningLine(c.running, now)
+    if (run) lines.push(`  - ${via ? `${via}: ` : ''}${run}`)
+  }
+  const card = (c: BoardCard, subs: BoardCard[] = []) => {
+    const head = `${c.status === 'working' ? '●' : '○'} **${c.name}**${c === me ? ' (this session)' : ''}${c.isJob || c.scheduledTask ? ' (job)' : ''}: ${c.status}${c.status === 'working' && c.since ? ` ${ago(c.since, now)}` : ''}`
     lines.push(head)
     if (c.task) lines.push(`  - on: ${c.task}`)
     if (c.status === 'working' && c.activity) lines.push(`  - now: ${c.activity}`)
-    for (const a of c.agents) lines.push(`  - agent ${a.label}: ${a.job || a.type} (${a.status}${a.activity ? `, ${a.activity}` : ''})`)
-    const run = runningLine(c.running, now)
-    if (run) lines.push(`  - ${run}`)
+    agentLines(c)
+    for (const s of subs) agentLines(s, s.name)
+    if (subs.length) lines.push(`  - ${subChatsMark(subs.length)}: ${subs.map(s => `${subLine(s)}${s === me ? ' (this session)' : ''}`).join('; ')}`)
   }
-  if (me) card(me, true)
-  for (const c of others) card(c, false)
+  const all = [...(me ? [me] : []), ...others]
+  const r = rollup(all, parents)
+  for (const row of r.rows) card(row.card, row.subs)
+  if (r.other.length) lines.push(`Other sub chats ${r.other.length}:`)
+  for (const c of r.other) card(c)
+  for (const c of all.filter(x => x.scheduledTask)) card(c)
   if (!others.length) lines.push('No other sessions are running.')
   return lines.join('\n')
-}
-
-// The sessions the band shows: the standing staff (Claude, Aesop), any desktop session the person
-// named, this one, and every session spawned from one of those, however deep. Unnamed one-off
-// sessions and background jobs stay off the band (/staff still lists them). A scheduled task's run is
-// never a tile, even with the title its task gave it (see scheduledRuns).
-export function roster(others: BoardCard[], me: BoardCard | null): BoardCard[] {
-  const kept = others.filter(c => !c.scheduledTask && ((c.staff && !c.isJob) || c.isNamed))
-  const anchors = new Set([me, ...kept].map(c => c?.desktopId).filter(Boolean))
-  for (let grew = true; grew; ) {
-    grew = false
-    for (const c of others) {
-      if (kept.includes(c) || c.scheduledTask || !c.spawnedFrom || !anchors.has(c.spawnedFrom)) continue
-      kept.push(c)
-      if (c.desktopId) anchors.add(c.desktopId)
-      grew = true
-    }
-  }
-  const rank = (c: BoardCard) => (c.staff ? 0 : c.isNamed ? 1 : 2)
-  return kept.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
 }
 
 // Runs of the desktop app's scheduled tasks (the half-hourly Remote Control check) are drawn the way

@@ -44,6 +44,10 @@ export type BoardCard = {
   isNamed?: boolean
   // Started by one of the desktop app's scheduled tasks: that task's id (0.8, Tarl 2026-11-03: a small figure, not a tile).
   scheduledTask?: string
+  // A working session: the staff member who started it and that chat's session id, from the "[Working session] Started by: …"
+  // marker that opens its first prompt (0.12, 2026-12-17). The board counts it on that staff member's row as a sub chat.
+  parent?: string
+  parentId?: string
   model: string
   effort?: string
   cwd: string

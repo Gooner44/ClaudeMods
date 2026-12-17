@@ -6,7 +6,9 @@ See every Claude Code session on your PC at once: which ones are working, what e
 
 ### The band above the prompt
 
-One tile per session: this session first (marked "(here)"), then your other sessions. The agents a session is running follow it as smaller figures (0.7).
+One tile per staff member (a session named Aesop, Claude, Donnie, Workshop and so on, marked "(here)" when it's this one). The agents a session is running follow its tile as smaller figures (0.7).
+
+**Sub chats (0.12).** Every other session is a sub chat of the staff member who started it, and gets no tile of its own: the staff tile shows **Sub chats N** right-aligned on its name row (hidden at 0), its hover lists each sub chat and what it's doing, and the sub chat's agents stand after that tile with the others. The starter comes from the marker that opens a working session's first prompt, `[Working session] Started by: <staff name> (<session id>, <PC>) at …`: the session saves it on its card as `parent` (and `parentId`), and for a card that doesn't carry one the board reads the first prompt from the session's transcript. Failing that, the session the desktop app says spawned it counts, and a job run under a staff name counts as that staff member's. Sub chats with no staff member found are counted on one muted line under the band, "Other sub chats N". A scheduled task's run is still its own small figure.
 
 | Part of the tile | What it tells you |
 |---|---|

@@ -2,8 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { BoardAgent, BoardCard, BoardRunning } from '../types'
-import type { BackgroundTask, Bubble, Relay } from './board'
-import { DEMO_MS, ago, asText, liveRunning, parseManual, runningAfter, runningLine, beneath, bubbleOf, demoAgents, describe, desktopMeta, fromRelay, idleLine, isPrompt, isRelayed, liveCards, parseRelay, ownerOf, replyOf, roster, runWord, scheduledRuns, signature, summary, taskOf, verbOf } from './board'
+import type { BackgroundTask, Bubble, ParentRef, Relay } from './board'
+import { DEMO_MS, ago, asText, liveRunning, parseManual, runningAfter, runningLine, beneath, bubbleOf, demoAgents, describe, desktopMeta, fromRelay, idleLine, isPrompt, isRelayed, liveCards, parseRelay, ownerOf, parentFromMarker, projectDirOf, replyOf, rollup, runWord, subChatsMark, subLine, transcriptParent, scheduledRuns, signature, summary, taskOf, verbOf } from './board'
 import { SMALL_H, SMALL_W, SPRITE_COLUMNS, SPRITE_ROWS, SVG_H, SVG_W, cells, dimmed, frameFor, hex, modelColor, modelName, svgClawd } from './sprite'
 
 // Every session on this PC writes its card to ~/.claude/staff-board/<session id>.json and reads
@@ -36,6 +36,8 @@ const TILE_MAX = 44
 const AGENT_W = 10
 const BUBBLE_TITLE = { reply: 'Replied: your turn', permission: 'Waiting for your OK', question: 'Asking you a question' }
 const TERMINAL_MARK = { reply: { text: '💬', color: '#ffffff' }, permission: { text: '!', color: '#ff5555' }, question: { text: '?', color: '#f5b301' } }
+// The "Sub chats N" marker on a staff tile (0.12): a neutral grey, apart from the model colours and the running gold.
+const SUB_MARK = '#8a8f98'
 const LIVE = new Set(['pending', 'running', 'waiting', 'idle'])
 const WORKING = new Set(['pending', 'running'])
 
@@ -96,6 +98,37 @@ async function noteStop($: EngineInterface, tasks: BackgroundTask[] | undefined,
   if (JSON.stringify(next) === JSON.stringify(card.running ?? [])) return
   change({ running: next })
   await flush($, true)
+}
+
+// Sub chats (0.12, 2026-12-17): who started each other session whose card doesn't say (a card from an older mod), read from the
+// marker in its transcript's first prompt. Looked up once per session; one with no transcript found is tried again a minute later,
+// three times in all. A relayed card has no transcript on this PC and is not looked up (its own mod says, or spawnedFrom does).
+const HEAD_BYTES = 262_144
+const PARENT_RETRY_MS = 60_000
+const parentSeen: Record<string, { ref?: ParentRef; at: number; tries: number }> = {}
+let parents: Record<string, ParentRef | undefined> = {}
+let projectDirs: string[] | null = null
+async function transcriptHead($: EngineInterface, session: string, cwd: string, isFirst: boolean): Promise<string> {
+  if (!home) return ''
+  const root = `${home}/.claude/projects`
+  const near = await $.fs.read(`${root}/${projectDirOf(cwd)}/${session}.jsonl`, { length: HEAD_BYTES }).catch(() => '')
+  if (near || !isFirst) return near
+  projectDirs ??= (await $.fs.list(root).catch(() => [])).filter(f => f.kind === 'dir').map(f => `${root}/${f.name}`)
+  for (const d of projectDirs) {
+    const t = await $.fs.read(`${d}/${session}.jsonl`, { length: HEAD_BYTES }).catch(() => '')
+    if (t) return t
+  }
+  return ''
+}
+async function findParents($: EngineInterface, list: BoardCard[], now: number) {
+  for (const c of list) {
+    if (c.staff || c.parent || c.host || c.scheduledTask) continue
+    const seen = parentSeen[c.session]
+    if (seen && (seen.ref || seen.tries >= 3 || now - seen.at < PARENT_RETRY_MS)) continue
+    const head = await transcriptHead($, c.session, c.cwd, !seen).catch(() => '')
+    parentSeen[c.session] = { ref: head ? transcriptParent(head) : undefined, at: now, tries: head ? 3 : (seen?.tries ?? 0) + 1 }
+  }
+  parents = Object.fromEntries(list.map(c => [c.session, parentSeen[c.session]?.ref]).filter(([, r]) => r))
 }
 
 // /staff-demo: pretend agents on this card until then (0 = none).
@@ -186,12 +219,24 @@ async function readOthers($: EngineInterface) {
     }
   }
   const list = liveCards(cards, now, card?.session)
+  await findParents($, list, now)
   // Redraw only on a real change: each redraw restarts the SVG characters' animation.
-  const sig = signature(list, now)
+  const sig = signature(list, now) + JSON.stringify(parents)
   if (sig === lastRead) return
   lastRead = sig
   await update($, others, () => list)
-  $.ui.status(summary(roster(list, card)))
+  // The status line names the others: this session's own card stays out of it, as before.
+  $.ui.status(summary(rollup(list, parents)))
+}
+
+// This session's own starter (0.12), when it is a working session: from the marker in its first prompt, read off the transcript
+// when the mod starts mid-session (a reload), or from the prompt itself as it arrives (turn.start).
+async function ownParent($: EngineInterface) {
+  if (!card || card.staff || card.parent) return
+  const path = (await $.session.info().catch(() => null))?.transcriptPath
+  const head = path ? await $.fs.read(path, { length: HEAD_BYTES }).catch(() => '') : ''
+  const ref = head ? transcriptParent(head) : undefined
+  if (ref) change({ parent: ref.name, ...(ref.id ? { parentId: ref.id } : {}) })
 }
 
 const dirs = async ($: EngineInterface, path: string) =>
@@ -361,7 +406,7 @@ export const register: Register = on => {
     try {
       const was = JSON.parse(await $.fs.read(file)) as BoardCard
       if (was.session === session) {
-        card = { ...card, repliedAt: was.repliedAt, promptedAt: was.promptedAt, reply: was.reply, task: was.task, running: was.running }
+        card = { ...card, repliedAt: was.repliedAt, promptedAt: was.promptedAt, reply: was.reply, task: was.task, running: was.running, parent: was.parent, parentId: was.parentId }
         // ...and when each agent last did something, so a reload does not restart a waiting agent's clock.
         for (const a of was.agents ?? []) {
           if (a.lastAt && !agentAt[a.id]) agentAt[a.id] = a.lastAt
@@ -372,6 +417,7 @@ export const register: Register = on => {
       // No card yet: a new session.
     }
     await readMeta($)
+    await ownParent($)
     await flush($, true)
 
     $.clock.every(FLUSH_MS, () => void flush($))
@@ -391,7 +437,11 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     isUltraTurn = isUltra(e.text)
     const now = await $.clock.now()
+    // A working session's first prompt names who started it (0.12): only the first one, and never on a staff chat.
+    const isFirst = !!card && !card.promptedAt && !card.staff && !card.parent
     change({ status: 'working', task: taskOf(e.text), activity: 'thinking', since: now, ...NOT_WAITING, ...(isPrompt(e.text) ? { promptedAt: now } : {}) })
+    const p = isFirst ? parentFromMarker(e.text) : undefined
+    if (p) change({ parent: p.name, ...(p.id ? { parentId: p.id } : {}) })
     return next(e)
   })
 
@@ -482,7 +532,7 @@ export const register: Register = on => {
   on('command.run', { command: 'staff' }, async $ => {
     await flush($, true)
     await readOthers($)
-    return { text: asText(await read($, me), await read($, others), await $.clock.now()) }
+    return { text: asText(await read($, me), await read($, others), await $.clock.now(), parents) }
   })
 
   // Five pretend agents after this session's tile for ten seconds, so the small figures can be seen
@@ -502,7 +552,8 @@ export const register: Register = on => {
     const self = await read($, me)
     const everyone = await read($, others)
     const all = [...(self ? [self] : []), ...everyone]
-    const shown = [...(self ? [self] : []), ...roster(everyone, self)]
+    // Only the staff get tiles (0.12): every other session is a sub chat, counted on its starter's tile, its agents after that tile.
+    const { rows, other } = rollup(all, parents)
     const now = await $.clock.now()
     const { Box, Text } = $.ui.resolve(e)
     const cols = e.props.bodyColumns
@@ -519,8 +570,11 @@ export const register: Register = on => {
       bubble?: Bubble
       // An agent: the small figure over one word.
       isSmall?: boolean
+      // A staff tile's marker, right-aligned on its name row: "Sub chats 3" (0.12).
+      mark?: string
     }
-    const agentTile = (a: BoardAgent, c: BoardCard): Tile => ({
+    // `c` is the session running the agent; `row`, when it differs, the staff member whose tile it stands after (0.12: a sub chat's).
+    const agentTile = (a: BoardAgent, c: BoardCard, row?: BoardCard): Tile => ({
       key: `a-${a.id}`,
       name: a.label,
       model: a.model ?? c.model,
@@ -529,7 +583,7 @@ export const register: Register = on => {
       state: '',
       // Its turn ended with work still running in the background (0.11): "running", never "waiting".
       work: !WORKING.has(a.status) && liveRunning(c.running, now).some(r => r.agentId === a.id) ? '⚙ running' : verbOf(a.tool, a.status),
-      about: `${a.label}: ${a.job}${a.activity ? ` · ${a.activity}` : ''} (agent of ${c.name})`,
+      about: `${a.label}: ${a.job}${a.activity ? ` · ${a.activity}` : ''} (agent of ${row && row !== c ? `${row.name}, in its sub chat ${c.name}` : c.name})`,
       isSmall: true,
     })
     // A scheduled task's run, while it works: a small figure with one word, as an agent is (Tarl, 2026-11-03).
@@ -547,10 +601,13 @@ export const register: Register = on => {
       },
       ...c.agents.map(a => agentTile(a, c)),
     ])
-    const tiles: Tile[] = shown.flatMap(c => {
+    const tiles: Tile[] = rows.flatMap(({ card: c, subs }) => {
       const isWorking = c.status === 'working'
       // Never on this session's own tile.
       const bubble = c === self ? undefined : bubbleOf(c, now, all)
+      // Its own background work and its sub chats' (0.12), each sub chat's line named in the hover.
+      const runs = [c, ...subs].flatMap(s => liveRunning(s.running, now))
+      const subRuns = subs.map(s => (runningLine(s.running, now) ? `${s.name}: ${runningLine(s.running, now)}` : '')).filter(Boolean)
       const head: Tile = {
         key: `s-${c.session}`,
         name: c === self ? `${c.name} (here)` : c.name,
@@ -558,7 +615,7 @@ export const register: Register = on => {
         effort: c.effort,
         isWorking,
         // Idle with background work in flight (0.11): the gear and how many, the line itself in the hover.
-        state: isWorking ? ago(c.since, now) || 'working' : liveRunning(c.running, now).length ? `⚙ ${liveRunning(c.running, now).length} running` : 'idle',
+        state: isWorking ? ago(c.since, now) || 'working' : runs.length ? `⚙ ${runs.length} running` : 'idle',
         work: !isWorking
           ? idleLine(c)
           : c.waitingOn === 'permission'
@@ -568,13 +625,21 @@ export const register: Register = on => {
               : c.activity && c.activity !== 'thinking'
                 ? c.activity
                 : c.task ?? 'thinking',
-        about: [isWorking ? c.task ?? '' : idleLine(c), runningLine(c.running, now)].filter(Boolean).join('\n'),
+        about: [
+          isWorking ? c.task ?? '' : idleLine(c),
+          runningLine(c.running, now),
+          ...subRuns,
+          subs.length ? `${subChatsMark(subs.length)}:\n${subs.map(s => `· ${subLine(s)}${s === self ? ' (here)' : ''}`).join('\n')}` : '',
+        ].filter(Boolean).join('\n'),
         bubble,
+        mark: subChatsMark(subs.length),
       }
-      return [head, ...c.agents.map(a => agentTile(a, c))]
+      return [head, ...c.agents.map(a => agentTile(a, c)), ...subs.flatMap(s => s.agents.map(a => agentTile(a, s, c)))]
     })
+    // Sub chats with no staff member found: their agents still stand on the band, and the line under it counts them.
+    tiles.push(...other.flatMap(s => s.agents.map(a => agentTile(a, s))))
     tiles.push(...runTiles)
-    if (tiles.length === 0) return result
+    if (tiles.length === 0 && !other.length) return result
 
     // The sessions share the width the agents' small tiles leave.
     const heads = tiles.filter(t => !t.isSmall).length
@@ -608,7 +673,7 @@ export const register: Register = on => {
     const nameRow = (t: Tile) => {
       const color = hex(t.isWorking ? modelColor(t.model) : dimmed(modelColor(t.model)))
       return (
-        <Box flexDirection="row" columnGap={1} overflow="hidden">
+        <Box flexDirection="row" columnGap={1} overflow="hidden" flexGrow={1}>
           {t.bubble && e.surface === 'terminal' ? (
             <Text bold color={TERMINAL_MARK[t.bubble.kind].color} dimColor={t.bubble.isFaded}>
               {TERMINAL_MARK[t.bubble.kind].text}
@@ -616,6 +681,12 @@ export const register: Register = on => {
           ) : null}
           <Text bold color={color} wrap="truncate">{t.name}</Text>
           {t.state ? <Text dimColor wrap="truncate">{t.state}</Text> : null}
+          {t.mark ? <Box flexGrow={1} /> : null}
+          {t.mark ? (
+            <Box flexShrink={0}>
+              <Text color={SUB_MARK}>{t.mark}</Text>
+            </Box>
+          ) : null}
         </Box>
       )
     }
@@ -647,7 +718,7 @@ export const register: Register = on => {
         </Box>
       ) : (
         <Box key={t.key} flexDirection="column" width={tileW} flexShrink={0} overflow="hidden">
-          <Box flexDirection="row" columnGap={1} alignItems="center">
+          <Box flexDirection="row" columnGap={1} alignItems="center" width={tileW}>
             {sprite(t)}
             {nameRow(t)}
           </Box>
@@ -661,12 +732,17 @@ export const register: Register = on => {
         {tiles.map(tile)}
       </Box>
     )
+    // The sub chats no staff member claimed, one muted line (0.12), their names in the hover where the surface has one.
+    const otherLine = other.length ? (
+      <Text dimColor wrap="truncate">{`Other sub chats ${other.length}: ${other.map(subLine).join(' · ')}`}</Text>
+    ) : null
     // The drawing above filled `drawn` (terminal only); keep it for the frame timer.
     sprites = drawn
     return (
       <Box flexDirection="column" width={cols} rowGap={1}>
         {below}
         {board}
+        {otherLine}
       </Box>
     )
   })

@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { BoardCard } from '../types'
-import { FADE_MS, RUNNING_MAX_MS, asText, liveRunning, parseManual, runningAfter, runningLine, runningWhat, fromRelay, isRelayed, parseRelay, sawReply, beneath, bubbleOf, demoAgents, describe, quietOf, desktopMeta, idleLine, isPrompt, isYourTurn, liveCards, ownerOf, replyOf, roster, runWord, scheduledRuns, summary, taskOf, verbOf } from './board'
+import { FADE_MS, RUNNING_MAX_MS, asText, liveRunning, parseManual, runningAfter, runningLine, runningWhat, fromRelay, isRelayed, parseRelay, sawReply, beneath, bubbleOf, demoAgents, describe, quietOf, desktopMeta, idleLine, isPrompt, isYourTurn, liveCards, ownerOf, replyOf, parentFromMarker, projectDirOf, rollup, runWord, subChatsMark, transcriptParent, scheduledRuns, summary, taskOf, verbOf } from './board'
 
 const NOW = 1_800_000_000_000
 const card = (over: Partial<BoardCard>): BoardCard => ({
@@ -64,14 +64,17 @@ test('the status line and the text summary name the others and their agents', ()
   const aesop = card({
     session: 'a',
     name: 'Aesop',
+    staff: true,
     status: 'working',
     since: NOW - 180_000,
     task: 'SunYard round',
     agents: [{ id: 'x', label: 'Explore', job: 'find tiles', type: 'Explore', status: 'running', activity: 'Grep tile' }],
   })
   const job = card({ session: 'j', name: 'Quinn', isJob: true })
-  expect(summary([aesop, job])).toBe('Aesop working · 1 agent | 1 job')
-  expect(summary([])).toBeUndefined()
+  const sub = card({ session: 's', name: 'Fix the band', parent: 'Aesop', agents: [{ id: 'y', label: 'Plan', job: 'plan it', type: 'Plan', status: 'running' }] })
+  expect(summary(rollup([aesop, job]))).toBe('Aesop working · 1 agent | 1 other')
+  expect(summary(rollup([aesop, sub]))).toBe('Aesop working · 2 agents · 1 sub chat')
+  expect(summary(rollup([]))).toBeUndefined()
   const text = asText(card({ session: 'me' }), [aesop], NOW)
   expect(text).toContain('**Aesop**: working 3m')
   expect(text).toContain('agent Explore: find tiles (running, Grep tile)')
@@ -103,17 +106,69 @@ test('the band keeps what another mod drew beneath and drops the engine placehol
   expect(beneath({ type: 'engine', ref: 1 })).toBeNull()
 })
 
-test('the band keeps staff, named sessions and what they spawned, and drops the rest', () => {
-  const me = card({ session: 'm', name: 'Claude_Control', desktopId: 'local_m', isNamed: true })
+test('only the staff get rows; every other session is a sub chat of the staff member who started it (0.12)', () => {
+  const claude = card({ session: 'c', name: 'Claude', staff: true, desktopId: 'local_7835efa5-8489-436c-b533-8417fd54ff50' })
+  const aesop = card({ session: 'a', name: 'Aesop', staff: true, desktopId: 'local_d25b703d' })
   const list = [
-    card({ session: 'a', name: 'Aesop', staff: true }),
+    aesop,
+    claude,
+    card({ session: 'w', name: 'Workshop', staff: true, host: 'PMPC-TRANEY', desktopId: 'local_3055' }),
+    // its own card names its starter
+    card({ session: 'k', name: 'Fix the band', parent: 'Aesop', desktopId: 'local_k', spawnedFrom: 'local_7835efa5-8489-436c-b533-8417fd54ff50', startedAt: NOW - 5_000 }),
+    // an older mod's card: the starter from its transcript, by id when the name is not a staff row
+    card({ session: 'e', name: 'EepDue go-live plan', isNamed: true, startedAt: NOW - 9_000 }),
+    // nothing but the desktop app's spawnedFrom
+    card({ session: 'g', name: 'Game Release Wall', spawnedFrom: 'local_7835efa5-8489-436c-b533-8417fd54ff50', startedAt: NOW - 1_000 }),
+    // started by a sub chat: passed on to that one's starter
+    card({ session: 'n', name: 'Nested', parent: 'Fix the band' }),
+    // a job under a staff name
     card({ session: 'j', name: 'Claude', staff: true, isJob: true }),
+    // nobody's
     card({ session: 'r', name: 'Random question', desktopId: 'local_r' }),
-    card({ session: 'k', name: 'Fix the band', desktopId: 'local_k', spawnedFrom: 'local_m' }),
-    card({ session: 'g', name: 'Grandchild', spawnedFrom: 'local_k' }),
     card({ session: 'x', name: 'Spawned by random', spawnedFrom: 'local_r' }),
+    card({ session: 'o', name: 'Gone parent', parent: 'Donnie' }),
+    // a scheduled run is neither
+    card({ session: 't', name: 'Remote Control check', scheduledTask: 'remote-control-buddy-check' }),
   ]
-  expect(roster(list, me).map(c => c.name)).toEqual(['Aesop', 'Fix the band', 'Grandchild'])
+  const r = rollup(list, { e: { name: 'Someone', id: 'local_7835efa5' } })
+  expect(r.rows.map(x => x.card.name)).toEqual(['Aesop', 'Claude', 'Workshop'])
+  const subs = Object.fromEntries(r.rows.map(x => [x.card.name, x.subs.map(s => s.session)]))
+  // Newest first.
+  expect(subs).toEqual({ Aesop: ['k', 'n'], Claude: ['g', 'e', 'j'], Workshop: [] })
+  expect(r.other.map(s => s.session).sort()).toEqual(['o', 'r', 'x'])
+  // Two cards under one staff name make one row.
+  expect(rollup([claude, card({ session: 'c2', name: 'claude', staff: true })]).rows.length).toBe(1)
+  expect(subChatsMark(3)).toBe('Sub chats 3')
+  expect(subChatsMark(0)).toBe('')
+})
+
+test('the starter comes from the marker that opens a working session\'s first prompt (0.12)', () => {
+  expect(parentFromMarker('[Working session] Started by: Aesop (local_d25b703d-6c96-45d9-b68b-7a39b6dc58ca, WhiteLightning5) at 2026-12-17 11:17 am Central\nTarl asked …'))
+    .toEqual({ name: 'Aesop', id: 'local_d25b703d-6c96-45d9-b68b-7a39b6dc58ca' })
+  expect(parentFromMarker('<system-reminder>x</system-reminder>\n[Working session] Started by: Claude (local_7835efa5, whitelightning5) on 2026-12-14, afternoon')).toEqual({ name: 'Claude', id: 'local_7835efa5' })
+  expect(parentFromMarker('[Working session] Started by: Donnie at 9 am Central')).toEqual({ name: 'Donnie' })
+  // The template in a rule is not a marker; nor is a prompt without one.
+  expect(parentFromMarker('[Working session] Started by: <staff name> (<session id>, <PC name>) at <time Central>')).toBeUndefined()
+  expect(parentFromMarker('Fix the band')).toBeUndefined()
+  // From a transcript: the first user message, a plain text or a list of parts; a line cut off at the end of the range still counts.
+  const first = (content: unknown) => JSON.stringify({ type: 'user', message: { role: 'user', content } })
+  const head = [JSON.stringify({ type: 'queue-operation' }), first('[Working session] Started by: Claude (local_7835efa5, pc) at noon\nDo it'), first('[Working session] Started by: Aesop (local_d25b703d, pc) at 1 pm')].join('\n')
+  expect(transcriptParent(head)).toEqual({ name: 'Claude', id: 'local_7835efa5' })
+  expect(transcriptParent(first([{ type: 'text', text: 'hi' }, { type: 'text', text: '[Working session] Started by: Workshop (local_3055e50a, PMPC-TRANEY) at 2 pm' }]))).toEqual({ name: 'Workshop', id: 'local_3055e50a' })
+  expect(transcriptParent(first('[Working session] Started by: Claude (local_7835efa5, pc) at noon. ' + 'x'.repeat(500)).slice(0, 200))).toEqual({ name: 'Claude', id: 'local_7835efa5' })
+  expect(transcriptParent(first('no marker here'))).toBeUndefined()
+  expect(transcriptParent('')).toBeUndefined()
+  expect(projectDirOf('I:\\Personal\\ObsidianVault\\TR_Obsidian\\MasterVault')).toBe('I--Personal-ObsidianVault-TR-Obsidian-MasterVault')
+})
+
+test('the phone text puts sub chats and their agents under their staff member (0.12)', () => {
+  const claude = card({ session: 'c', name: 'Claude', staff: true })
+  const sub = card({ session: 's', name: 'EepDue go-live plan', parent: 'Claude', status: 'idle', repliedAt: NOW - 1_000, promptedAt: NOW - 9_000, agents: [{ id: 'x', label: 'Explore', job: 'find pages', type: 'Explore', status: 'running' }] })
+  const text = asText(claude, [sub], NOW)
+  expect(text).toContain('**Claude** (this session)')
+  expect(text).toContain('agent Explore (in EepDue go-live plan): find pages (running)')
+  expect(text).toContain('Sub chats 1: EepDue go-live plan (replied, your turn)')
+  expect(text.includes('**EepDue go-live plan**')).toBe(false)
 })
 
 test('a scheduled task run is a small figure while it works, never a tile (0.8)', () => {
@@ -122,7 +177,8 @@ test('a scheduled task run is a small figure while it works, never a tile (0.8)'
   const done = card({ session: 'd', name: 'Nightly sync', desktopId: 'local_d', scheduledTask: 'nightly-sync', status: 'idle' })
   const child = card({ session: 'k', name: 'Fix the band', desktopId: 'local_k', spawnedFrom: 'local_m' })
   const list = [check, done, child]
-  expect(roster(list, me).map(c => c.name)).toEqual(['Fix the band'])
+  expect(rollup([me, ...list]).rows[0]!.subs.map(c => c.name)).toEqual(['Fix the band'])
+  expect(rollup([me, ...list]).other.length).toBe(0)
   expect(scheduledRuns(list).map(c => c.session)).toEqual(['c'])
   expect(runWord(check.name)).toBe('check')
   expect(runWord('Kalshi daily sync')).toBe('sync')
